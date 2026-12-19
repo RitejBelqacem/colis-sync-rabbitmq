@@ -1,7 +1,17 @@
+-- Base de l'application Mobile (MySQL 8)
+-- Attention : ce script supprime et recrée toutes les tables.
+DROP TABLE IF EXISTS journal_message;
+DROP TABLE IF EXISTS message_traite;
+DROP TABLE IF EXISTS mission;
+DROP TABLE IF EXISTS livreur;
+
 CREATE TABLE livreur (
   id INT AUTO_INCREMENT PRIMARY KEY,
   nom VARCHAR(100) NOT NULL,
-  telephone VARCHAR(20)
+  telephone VARCHAR(20),
+  login VARCHAR(50) UNIQUE,
+  mot_de_passe_hash VARCHAR(100),
+  actif TINYINT(1) NOT NULL DEFAULT 1
 );
 
 CREATE TABLE mission (
