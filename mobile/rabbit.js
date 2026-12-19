@@ -24,7 +24,7 @@ async function initRabbit() {
     arguments: { 'x-dead-letter-exchange': DLX, 'x-dead-letter-routing-key': QUEUE_MOBILE }
   });
   await channel.bindQueue(QUEUE_MOBILE, EXCHANGE, 'colis.logistique.#');
-
+  await channel.bindQueue(QUEUE_MOBILE, EXCHANGE, 'livreur.logistique.#');
   // File des messages destinés à la logistique, avec sa DLQ
   await channel.assertQueue(QUEUE_LOGISTIQUE + '.dlq', { durable: true });
   await channel.bindQueue(QUEUE_LOGISTIQUE + '.dlq', DLX, QUEUE_LOGISTIQUE);

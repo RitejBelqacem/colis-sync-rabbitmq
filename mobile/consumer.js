@@ -1,6 +1,9 @@
 const pool = require('./db');
 const { getChannel, QUEUE_MOBILE } = require('./rabbit');
 
+// Identifiant attendu dans data, selon l'entité
+const IDENTIFIANT = { colis: 'colisUuid', livreur: 'livreurId' };
+
 async function journaliser(msg, routingKey, statut) {
   try {
     await pool.query(
@@ -12,17 +15,18 @@ async function journaliser(msg, routingKey, statut) {
   }
 }
 
-// Applique le changement dans MySQL, dans la transaction en cours
-async function appliquer(conn, msg) {
+async function livreurExiste(conn, id) {
+  if (id === undefined || id === null) return false;
+  const [l] = await conn.query('SELECT id FROM livreur WHERE id = ?', [id]);
+  return l.length > 0;
+}
+
+// ---------- Entité colis ----------
+async function appliquerColis(conn, msg) {
   const d = msg.data;
 
   if (msg.action === 'CREATE') {
-    // Si le livreur n'existe pas dans cette base, on laisse le champ vide
-    let livreurId = d.livreurId ?? null;
-    if (livreurId !== null) {
-      const [l] = await conn.query('SELECT id FROM livreur WHERE id = ?', [livreurId]);
-      if (l.length === 0) livreurId = null;
-    }
+    const livreurId = (await livreurExiste(conn, d.livreurId)) ? d.livreurId : null;
     await conn.query(
       `INSERT INTO mission (colis_uuid, reference, client_nom, client_tel, adresse, date_mission, livreur_id, statut, last_source)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'LOGISTIQUE')
@@ -33,23 +37,57 @@ async function appliquer(conn, msg) {
        d.adresseLivraison ?? null, d.dateMission, livreurId, d.statut || 'EN_COURS']
     );
   } else if (msg.action === 'UPDATE') {
-    // La logistique ne modifie que adresse, destinataire, date et livreur
+    // livreurId n'est appliqué que si ce livreur existe, sinon il est ignoré
+    const nouveauLivreur = (await livreurExiste(conn, d.livreurId)) ? d.livreurId : null;
     await conn.query(
       `UPDATE mission SET
          client_nom = COALESCE(?, client_nom),
          client_tel = COALESCE(?, client_tel),
          adresse = COALESCE(?, adresse),
          date_mission = COALESCE(?, date_mission),
+         livreur_id = COALESCE(?, livreur_id),
          last_source = 'LOGISTIQUE', updated_at = NOW()
        WHERE colis_uuid = ?`,
       [d.destinataireNom ?? null, d.destinataireTel ?? null, d.adresseLivraison ?? null,
-       d.dateMission ?? null, d.colisUuid]
+       d.dateMission ?? null, nouveauLivreur, d.colisUuid]
     );
   } else if (msg.action === 'DELETE') {
     await conn.query('DELETE FROM mission WHERE colis_uuid = ?', [d.colisUuid]);
   } else {
     throw new Error('Action inconnue : ' + msg.action);
   }
+}
+
+// ---------- Entité livreur ----------
+async function appliquerLivreur(conn, msg) {
+  const d = msg.data;
+  if (msg.action !== 'CREATE' && msg.action !== 'UPDATE') {
+    throw new Error('Action non prevue pour un livreur : ' + msg.action);
+  }
+  if (!d.login || !d.motDePasseHash || !d.nom) {
+    throw new Error('login, motDePasseHash et nom sont obligatoires');
+  }
+  // Un login ne peut appartenir qu'à un seul livreur
+  const [autre] = await conn.query(
+    'SELECT id FROM livreur WHERE login = ? AND id <> ?',
+    [d.login, d.livreurId]
+  );
+  if (autre.length > 0) {
+    throw new Error('login deja utilise par un autre livreur : ' + d.login);
+  }
+  await conn.query(
+    `INSERT INTO livreur (id, nom, telephone, login, mot_de_passe_hash, actif)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON DUPLICATE KEY UPDATE nom = VALUES(nom), telephone = VALUES(telephone), login = VALUES(login),
+       mot_de_passe_hash = VALUES(mot_de_passe_hash), actif = VALUES(actif)`,
+    [d.livreurId, d.nom, d.telephone ?? null, d.login, d.motDePasseHash, d.actif === false ? 0 : 1]
+  );
+}
+
+async function appliquer(conn, msg) {
+  if (msg.entity === 'colis') return appliquerColis(conn, msg);
+  if (msg.entity === 'livreur') return appliquerLivreur(conn, msg);
+  throw new Error('Entite inconnue : ' + msg.entity);
 }
 
 function startConsumer() {
@@ -60,24 +98,25 @@ function startConsumer() {
     if (!raw) return;
     const routingKey = raw.fields.routingKey;
 
-    // 1. Lire le JSON
+    // 1. JSON illisible
     let msg;
     try {
       msg = JSON.parse(raw.content.toString());
     } catch (e) {
       await journaliser(null, routingKey, 'DLQ');
-      channel.nack(raw, false, false);   // JSON illisible : direction la DLQ
+      channel.nack(raw, false, false);
       return;
     }
 
-    // 2. Vérifier les champs obligatoires du contrat
-    if (!msg.messageId || !msg.action || !msg.data || !msg.data.colisUuid) {
+    // 2. Champs obligatoires, selon l'entité
+    const cle = msg && typeof msg === 'object' ? IDENTIFIANT[msg.entity] : undefined;
+    if (!cle || !msg.messageId || !msg.action || !msg.data || msg.data[cle] == null) {
       await journaliser(msg, routingKey, 'DLQ');
       channel.nack(raw, false, false);
       return;
     }
 
-    // 3. Anti-boucle : on ignore ce que le mobile a lui-même émis
+    // 3. Anti-boucle
     if (msg.source === 'MOBILE') {
       channel.ack(raw);
       return;
@@ -90,7 +129,7 @@ function startConsumer() {
       const [deja] = await conn.query('SELECT 1 FROM message_traite WHERE message_id = ?', [msg.messageId]);
       if (deja.length > 0) {
         await conn.rollback();
-        channel.ack(raw);                // déjà appliqué : on ignore le doublon
+        channel.ack(raw);
         console.log('Doublon ignore :', msg.messageId);
         return;
       }
@@ -104,7 +143,7 @@ function startConsumer() {
       await conn.rollback();
       console.error('Echec du message :', e.message);
       await journaliser(msg, routingKey, 'DLQ');
-      channel.nack(raw, false, false);   // erreur : direction la DLQ
+      channel.nack(raw, false, false);
     } finally {
       conn.release();
     }
