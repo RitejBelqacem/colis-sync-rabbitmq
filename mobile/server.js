@@ -18,7 +18,7 @@ app.get('/', (req, res) => {
 
 app.use('/api/auth', authRoutes);
 app.use('/api/missions', missionsRoutes);
-
+app.use('/api/chat', require('./routes/chat'));
 // Journal des messages (page de monitoring)
 app.get('/api/messages', async (req, res) => {
   try {

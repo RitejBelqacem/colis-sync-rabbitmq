@@ -85,6 +85,20 @@ async function appliquerLivreur(conn, msg) {
 }
 
 async function appliquer(conn, msg) {
+    if (msg.entity === 'message') {
+    const d = msg.data;
+    const texte = String(d.texte ?? '').trim();
+    if (msg.action !== 'CREATE') throw new Error('Action inconnue : ' + msg.action);
+    if (!d.messageUuid || !d.livreurId || texte.length < 1 || texte.length > 500) {
+      throw new Error('Message invalide');
+    }
+    await db.query(
+      `INSERT INTO chat_message (message_uuid, livreur_id, auteur, texte, cree_le)
+       VALUES (?, ?, 'LOGISTIQUE', ?, ?)
+       ON DUPLICATE KEY UPDATE message_uuid = message_uuid`,
+      [d.messageUuid, d.livreurId, texte, new Date(d.creeLe)]);
+    return;
+  }
   if (msg.entity === 'colis') return appliquerColis(conn, msg);
   if (msg.entity === 'livreur') return appliquerLivreur(conn, msg);
   throw new Error('Entite inconnue : ' + msg.entity);

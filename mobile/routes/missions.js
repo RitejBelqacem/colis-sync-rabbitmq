@@ -2,6 +2,7 @@ const express = require('express');
 const { v4: uuidv4 } = require('uuid');
 const pool = require('../db');
 const authentifier = require('../middleware/auth');
+const validerMission = require('../validation');
 const { publier, donneesComplete, donneesStatut } = require('../publisher');
 
 const router = express.Router();
@@ -15,7 +16,7 @@ function erreurServeur(res, e) {
   res.status(500).json({ erreur: e.message || e.code || String(e) });
 }
 
-// Lister MES missions (filtre optionnel ?date=2026-12-19)
+// Lister MES missions 
 router.get('/', async (req, res) => {
   try {
     const { date } = req.query;
@@ -46,8 +47,7 @@ router.get('/:id', async (req, res) => {
 });
 
 // Ajouter un colis trouvé sur le terrain (affecté au livreur connecté)
-router.post('/', async (req, res) => {
-  try {
+router.post('/', validerMission, async (req, res) => {  try {
     const { reference, client_nom, client_tel, adresse, date_mission } = req.body;
     if (!reference || !date_mission) {
       return res.status(400).json({ erreur: 'reference et date_mission sont obligatoires' });

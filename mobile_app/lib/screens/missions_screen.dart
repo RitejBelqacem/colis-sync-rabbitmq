@@ -2,6 +2,14 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../services/notifications.dart';
+import 'notifications_screen.dart';
+import 'chat_screen.dart';
+
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+
 import '../config.dart';
 import '../models/mission.dart';
 import '../services/api.dart';
@@ -24,26 +32,92 @@ class _MissionsScreenState extends State<MissionsScreen> {
   Timer? timer;
   String?
   filtreActif; // null = tout afficher, ou 'En cours', 'Livrés', 'Échecs'
+  String recherche = '';
+
+  Set<int> _idsConnus = {};
+  bool _premierChargement = true;
+  int? _nbMessagesAdmin;
+
+  Future<void> _verifierMessages() async {
+    try {
+      final r = await http.get(
+        Uri.parse('$baseUrl/api/chat'),
+        headers: {'Authorization': 'Bearer ${Session.token}'},
+      );
+      if (r.statusCode != 200 || !mounted) return;
+      final nb = (jsonDecode(r.body) as List)
+          .where((m) => m['auteur'] == 'LOGISTIQUE')
+          .length;
+      if (_nbMessagesAdmin != null && nb > _nbMessagesAdmin!) {
+        Notifications.ajouter('Nouveau message du gestionnaire');
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            const SnackBar(
+              backgroundColor: Colors.teal,
+              content: Text('Nouveau message du gestionnaire'),
+            ),
+          );
+      }
+      _nbMessagesAdmin = nb;
+    } catch (_) {}
+  }
+
+  void _detecterNouvelles(List<Mission> liste) {
+    if (!_premierChargement && mounted) {
+      final nouvelles = liste.where((m) => !_idsConnus.contains(m.id)).toList();
+      if (nouvelles.isNotEmpty) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              backgroundColor: Colors.teal,
+              duration: const Duration(seconds: 6),
+              content: Text(
+                nouvelles.length == 1
+                    ? 'Nouvelle mission : ${nouvelles.first.reference}'
+                    : '${nouvelles.length} nouvelles missions',
+              ),
+            ),
+          );
+        for (final m in nouvelles) {
+          Notifications.ajouter(
+            'Nouvelle mission : ${m.reference} · ${m.clientNom ?? ''}',
+          );
+        }
+      }
+    }
+    _idsConnus = liste.map((m) => m.id).toSet();
+    _premierChargement = false;
+  }
 
   List<Mission> get missionsFiltrees {
+    List<Mission> liste = missions;
     if (filtreActif == 'En cours') {
-      return missions
+      liste = liste
           .where((m) => m.statut != 'LIVRE' && m.statut != 'ECHEC')
           .toList();
+    } else if (filtreActif == 'Livrés') {
+      liste = liste.where((m) => m.statut == 'LIVRE').toList();
+    } else if (filtreActif == 'Échecs') {
+      liste = liste.where((m) => m.statut == 'ECHEC').toList();
     }
-    if (filtreActif == 'Livrés') {
-      return missions.where((m) => m.statut == 'LIVRE').toList();
+    if (recherche.isNotEmpty) {
+      liste = liste
+          .where(
+            (m) =>
+                m.reference.toLowerCase().contains(recherche) ||
+                (m.clientNom ?? '').toLowerCase().contains(recherche),
+          )
+          .toList();
     }
-    if (filtreActif == 'Échecs') {
-      return missions.where((m) => m.statut == 'ECHEC').toList();
-    }
-    return missions;
+    return liste;
   }
 
   @override
   void initState() {
     super.initState();
-    charger();
+    Notifications.charger().then((_) => charger());
     // Rafraîchissement automatique : rend la synchro visible
     timer = Timer.periodic(const Duration(seconds: 5), (_) => charger());
   }
@@ -57,7 +131,11 @@ class _MissionsScreenState extends State<MissionsScreen> {
   Future<void> charger() async {
     try {
       final data = await Api.missions();
+
       if (!mounted) return;
+
+      _detecterNouvelles(data);
+      _verifierMessages();
       setState(() {
         missions = data;
         erreur = null;
@@ -78,45 +156,100 @@ class _MissionsScreenState extends State<MissionsScreen> {
   Future<void> ajouter() async {
     final ref = TextEditingController();
     final nom = TextEditingController();
+    final tel = TextEditingController();
     final adr = TextEditingController();
+    String? errRef, errNom, errTel, errAdr;
+
     final ok = await showDialog<bool>(
       context: context,
-      builder: (c) => AlertDialog(
-        title: const Text('Nouveau colis trouvé'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: ref,
-              decoration: const InputDecoration(labelText: 'Référence'),
+      builder: (c) => StatefulBuilder(
+        builder: (c, setD) {
+          bool valider() {
+            final r = ref.text.trim().toUpperCase();
+            final n = nom.text.trim();
+            final t = tel.text.trim().replaceAll(' ', '');
+            final a = adr.text.trim();
+            errRef = RegExp(r'^COL-\d{4}-\d{4}$').hasMatch(r)
+                ? null
+                : 'Référence : format COL-2026-0001';
+            errNom =
+                RegExp(r"^\p{L}[\p{L} '-]{1,99}$", unicode: true).hasMatch(n)
+                ? null
+                : 'Client : au moins 2 lettres, sans chiffres';
+            errTel = (t.isNotEmpty && !RegExp(r'^(\+216)?\d{8}$').hasMatch(t))
+                ? 'Téléphone : 8 chiffres, avec ou sans +216'
+                : null;
+            errAdr = a.length < 3 ? 'Adresse obligatoire' : null;
+            setD(() {});
+            return errRef == null &&
+                errNom == null &&
+                errTel == null &&
+                errAdr == null;
+          }
+
+          return AlertDialog(
+            title: const Text('Nouveau colis trouvé'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(
+                    controller: ref,
+                    textCapitalization: TextCapitalization.characters,
+                    decoration: InputDecoration(
+                      labelText: 'Référence *',
+                      hintText: 'COL-2026-0001',
+                      errorText: errRef,
+                    ),
+                  ),
+                  TextField(
+                    controller: nom,
+                    decoration: InputDecoration(
+                      labelText: 'Client *',
+                      errorText: errNom,
+                    ),
+                  ),
+                  TextField(
+                    controller: tel,
+                    keyboardType: TextInputType.phone,
+                    decoration: InputDecoration(
+                      labelText: 'Téléphone du client',
+                      errorText: errTel,
+                    ),
+                  ),
+                  TextField(
+                    controller: adr,
+                    decoration: InputDecoration(
+                      labelText: 'Adresse *',
+                      errorText: errAdr,
+                    ),
+                  ),
+                ],
+              ),
             ),
-            TextField(
-              controller: nom,
-              decoration: const InputDecoration(labelText: 'Client'),
-            ),
-            TextField(
-              controller: adr,
-              decoration: const InputDecoration(labelText: 'Adresse'),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(c, false),
-            child: const Text('Annuler'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(c, true),
-            child: const Text('Ajouter'),
-          ),
-        ],
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(c, false),
+                child: const Text('Annuler'),
+              ),
+              FilledButton(
+                onPressed: () {
+                  if (valider()) Navigator.pop(c, true);
+                },
+                child: const Text('Ajouter'),
+              ),
+            ],
+          );
+        },
       ),
     );
-    if (ok == true && ref.text.trim().isNotEmpty) {
+
+    if (ok == true) {
       try {
         await Api.creer({
-          'reference': ref.text.trim(),
+          'reference': ref.text.trim().toUpperCase(),
           'client_nom': nom.text.trim(),
+          'client_tel': tel.text.trim(),
           'adresse': adr.text.trim(),
           'date_mission': DateTime.now().toIso8601String().substring(0, 10),
         });
@@ -143,6 +276,36 @@ class _MissionsScreenState extends State<MissionsScreen> {
       appBar: AppBar(
         title: Text('Bonjour, ${Session.livreur?.nom ?? ''}'),
         actions: [
+          IconButton(
+            tooltip: 'Messages',
+            icon: const Icon(Icons.chat_bubble_outline),
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const ChatScreen()),
+            ),
+          ),
+
+          ValueListenableBuilder<List<Notif>>(
+            valueListenable: Notifications.liste,
+            builder: (_, liste, __) {
+              final nb = liste.where((n) => !n.lue).length;
+              return IconButton(
+                tooltip: 'Notifications',
+                icon: Badge(
+                  isLabelVisible: nb > 0,
+                  label: Text('$nb'),
+                  child: const Icon(Icons.notifications),
+                ),
+                onPressed: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => const NotificationsScreen(),
+                  ),
+                ),
+              );
+            },
+          ),
+
           IconButton(
             tooltip: 'Se déconnecter',
             icon: const Icon(Icons.logout),
@@ -198,6 +361,17 @@ class _MissionsScreenState extends State<MissionsScreen> {
                   }),
                 ),
               ],
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              decoration: const InputDecoration(
+                prefixIcon: Icon(Icons.search),
+                hintText: 'Référence ou nom du client',
+                border: OutlineInputBorder(),
+                isDense: true,
+              ),
+              onChanged: (v) =>
+                  setState(() => recherche = v.trim().toLowerCase()),
             ),
             if (filtreActif != null)
               Padding(

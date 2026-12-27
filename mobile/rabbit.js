@@ -6,6 +6,11 @@ const DLX = 'colis.dlx';
 const QUEUE_MOBILE = 'colis.vers.mobile';
 const QUEUE_LOGISTIQUE = 'colis.vers.logistique';
 
+   const files = {
+    'colis.vers.mobile': ['colis.logistique.#', 'livreur.logistique.#', 'message.logistique.#'],
+    'colis.vers.logistique': ['colis.mobile.#', 'message.mobile.#']
+  };
+
 let channel;
 
 async function initRabbit() {
@@ -43,3 +48,4 @@ function getChannel() {
 }
 
 module.exports = { initRabbit, getChannel, EXCHANGE, QUEUE_MOBILE };
+

@@ -1,5 +1,3 @@
--- Base de l'application Mobile (MySQL 8)
--- Attention : ce script supprime et recrée toutes les tables.
 DROP TABLE IF EXISTS journal_message;
 DROP TABLE IF EXISTS message_traite;
 DROP TABLE IF EXISTS mission;
@@ -44,4 +42,15 @@ CREATE TABLE journal_message (
   routing_key VARCHAR(60),
   statut VARCHAR(10),
   cree_le TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE chat_message (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  message_uuid CHAR(36) NOT NULL UNIQUE,
+  livreur_id INT NOT NULL,
+  auteur ENUM('LOGISTIQUE','MOBILE') NOT NULL,
+  texte VARCHAR(500) NOT NULL,
+  cree_le DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX (livreur_id),
+  FOREIGN KEY (livreur_id) REFERENCES livreur(id)
 );

@@ -15,7 +15,7 @@ async function journaliser(messageId, action, routingKey, statut) {
 }
 
 // Construit le message JSON du contrat et le publie sur colis.exchange
-async function publier(action, data) {
+async function publier(action, data, entity) {
   const messageId = uuidv4();
   const routingKey = `colis.mobile.${action.toLowerCase()}`;
   const message = {

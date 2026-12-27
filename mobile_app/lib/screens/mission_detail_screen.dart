@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../models/mission.dart';
 import '../services/api.dart';
@@ -39,6 +40,18 @@ class _MissionDetailScreenState extends State<MissionDetailScreen> {
     }
   }
 
+  Future<void> _appeler(String tel) async {
+    final uri = Uri(scheme: 'tel', path: tel.replaceAll(' ', ''));
+
+    if (await canLaunchUrl(uri)) {
+      await launchUrl(uri);
+    } else {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Impossible d\'appeler $tel')));
+    }
+  }
+
   Future<void> echec() async {
     final motif = TextEditingController();
     final ok = await showDialog<bool>(
@@ -71,7 +84,6 @@ class _MissionDetailScreenState extends State<MissionDetailScreen> {
       context: context,
       builder: (c) => AlertDialog(
         title: const Text('Retirer cette mission ?'),
-        content: const Text('Elle sera aussi retirée côté logistique.'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(c, false),
@@ -145,7 +157,23 @@ class _MissionDetailScreenState extends State<MissionDetailScreen> {
             ),
           ),
           _ligne(Icons.person, 'Client', m.clientNom),
-          _ligne(Icons.phone, 'Téléphone', m.clientTel),
+          ListTile(
+            leading: const Icon(Icons.phone),
+            title: const Text('Téléphone', style: TextStyle(fontSize: 12)),
+            subtitle: Text(
+              (m.clientTel == null || m.clientTel!.isEmpty)
+                  ? '—'
+                  : m.clientTel!,
+              style: const TextStyle(fontSize: 16),
+            ),
+            trailing: (m.clientTel != null && m.clientTel!.isNotEmpty)
+                ? IconButton(
+                    tooltip: 'Appeler',
+                    icon: const Icon(Icons.call, color: Colors.green),
+                    onPressed: () => _appeler(m.clientTel!),
+                  )
+                : null,
+          ),
           _ligne(Icons.place, 'Adresse', m.adresse),
           _ligne(Icons.event, 'Date de la mission', m.dateMission),
           if (m.statut == 'ECHEC')
